@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
@@ -94,12 +95,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://127.0.0.1:8501,http://localhost:8501").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
@@ -190,6 +197,15 @@ async def compute_greeks(request: OptionGreeksRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Option Greeks calculation failed: {exc}") from exc
 
 
+def _resolve_safe_docs_path(requested_path: str) -> Path:
+    base_dir = Path(os.getenv("RISK_DOCS_DIR", "./data")).resolve()
+    candidate = Path(requested_path)
+    resolved = candidate.resolve() if candidate.is_absolute() else (base_dir / candidate).resolve()
+    if not resolved.is_relative_to(base_dir):
+        raise ValueError("Path must reside inside the configured risk documents directory.")
+    return resolved
+
+
 @app.post("/ingest")
 async def ingest_documents(request: IngestRequest) -> dict[str, Any]:
     if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
@@ -200,19 +216,25 @@ async def ingest_documents(request: IngestRequest) -> dict[str, Any]:
     svc = _get_services()
     try:
         if request.text:
+            safe_source = Path(request.source_name).name or "custom_policy.md"
             result = await svc.rag_pipeline.aingest_text(
                 text=request.text,
-                source_name=request.source_name,
+                source_name=safe_source,
                 doc_type=request.doc_type,
             )
             return {"status": "ingested", "results": [result]}
         if request.file_path:
+            safe_file = _resolve_safe_docs_path(request.file_path)
             result = await svc.rag_pipeline.aingest_file(
-                file_path=request.file_path,
+                file_path=safe_file,
                 doc_type=request.doc_type,
             )
             return {"status": "ingested", "results": [result]}
-        target_dir = request.directory or os.getenv("RISK_DOCS_DIR", "./data")
+        target_dir = (
+            _resolve_safe_docs_path(request.directory)
+            if request.directory
+            else Path(os.getenv("RISK_DOCS_DIR", "./data")).resolve()
+        )
         results = await svc.rag_pipeline.aingest_directory(target_dir)
         return {"status": "ingested", "results": results}
     except FileNotFoundError as exc:
@@ -221,6 +243,9 @@ async def ingest_documents(request: IngestRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Document ingestion failed: {exc}") from exc
+
+
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 
 
 @app.post("/ingest/upload")
@@ -232,15 +257,19 @@ async def upload_and_ingest(file: UploadFile = File(...), doc_type: str = "polic
         )
     svc = _get_services()
     try:
-        raw_bytes = await file.read()
+        raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(raw_bytes) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds 2 MB limit.")
         content = raw_bytes.decode("utf-8")
-        source_name = file.filename or "uploaded_policy.md"
+        source_name = Path(file.filename or "uploaded_policy.md").name or "uploaded_policy.md"
         result = await svc.rag_pipeline.aingest_text(
             text=content,
             source_name=source_name,
             doc_type=doc_type,
         )
         return {"status": "ingested", "results": [result]}
+    except HTTPException:
+        raise
     except UnicodeDecodeError as exc:
         raise HTTPException(status_code=400, detail="Uploaded file must be UTF-8 text or markdown.") from exc
     except Exception as exc:
