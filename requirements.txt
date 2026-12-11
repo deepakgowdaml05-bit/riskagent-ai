@@ -1,0 +1,29 @@
+# Core LLM & Agent Orchestration
+langgraph>=0.3.20
+langchain>=0.3.20
+langchain-core>=0.3.45
+langchain-google-genai>=2.1.0
+langchain-text-splitters>=0.3.6
+google-genai>=2.25.0
+
+# Vector Store & RAG
+chromadb>=0.6.3
+
+# Quantitative Finance & Data Processing
+numpy>=2.1.0
+pandas>=2.2.3
+scipy>=1.14.1
+
+# Backend API & Validation
+fastapi>=0.115.8
+uvicorn[standard]>=0.34.0
+pydantic>=2.10.6
+pydantic-settings>=2.7.1
+
+# Frontend Dashboard & Visualization
+streamlit>=1.42.0
+plotly>=6.0.0
+httpx>=0.28.1
+
+# Utilities
+python-dotenv>=1.0.1
